@@ -1,37 +1,41 @@
-# WuBu Nesting Gift (C11 + Lean 4)
+# WuBu Nesting — Gift Package (C11 + Lean 4)
 
-A self-contained, verified C11 and Lean 4 package closing the build, test, and formal-proof gaps found while auditing `~ WuBu ~` hyperbolic nesting (`wubuwizard` and `WuBuMath`).
+A self-contained, verified package of the **WuBu Nesting (層疊嵌套)** fixes in C11 and Lean 4, prepared from `wubuwizard` and `WuBuMath` without modifying the original clones.
 
 ## What WuBu Nesting Is
 
-In `~ WuBu ~`, nesting is a geometric construction: Poincaré balls nested as concentric shells with per-level dimension, curvature, and scale, tangent-space transitions between shells, and golden-ratio Möbius scaling (`c_i = φ^(i-2)`, `s_i = φ^(-(i-2)/2)` so `c_i · s_i² = 1` across levels).
+WuBu Nesting models multi-scale hierarchies as **nested Poincaré balls arranged like shells** (`H^{n_1}_{c_1, s_1} ⊃ H^{n_2}_{c_2, s_2} ⊃ ... ⊃ H^{n_k}_{c_k, s_k}`):
 
-Individual mathematical components (Poincaré ball models, Möbius gyrovector spaces, hyperbolic neural layers, nested hyperbolic subspaces) have prior literature; this package documents and verifies the concrete C11 implementation and Lean 4 statements as they exist in `wubuwizard` and `WuBuMath`, without overclaiming beyond what the code and proofs establish.
+- **Per-level geometry**: Each shell `i` carries its own dimension `n_i`, curvature `c_i > 0` (radius `R_i = 1/√c_i`), and scale `s_i > 0`.
+- **Tangent-space transitions**: Moving from level `i` to level `i+1` happens in the flat Euclidean tangent space at the origin via `T_{i → i+1} = T̃_i ∘ R_i`, where `R_i` is a quaternion SO(4) rotation (preserving norms and relative orientations) and `T̃_i` is a learned affine + nonlinearity map. Level descriptors `ld_i`, boundary landmark relative vectors, and a spread parameter `σ_i` pass through the same transition.
+- **Golden-ratio Möbius scaling**: Curvatures follow a `φ`-progression (`c_i = φ^{i-2}`, paired with `s_i = φ^{-(i-2)/2}` so `c_i · s_i² = 1`), and cross-level scaling in `WuBuMath` uses Möbius scalar multiplication by `φ^L`.
+- **Multi-ball recurrence & hyperbolic attention**: In `wubuwizard`, `wubu_nested_ssm` runs `K` independent Poincaré-ball state-space recurrences at distinct radii `R_k` combined by softmax gating, and `wubu_poincare_gqa` replaces dot-product attention with negative Poincaré geodesic distance and tangent-space linear combination with an append-only hyperbolic KV cache.
+
+*Honesty note on novelty*: Poincaré ball models, Möbius gyrovector arithmetic, hyperbolic attention/SSMs, and quaternion rotations are well-established tools in geometric deep learning. What is specific to WuBu here is the C11 ground-up synthesis combining nested shells, per-level curvature/scale/dimension schedules, tangent-space quaternion transitions, and multi-ball Poincaré SSMs in one self-contained runtime.
 
 ## Contents
 
-- `include/wubu_model_arch_registry.h` — clean C11 reconstruction of the missing architecture registry header required to build `wubuwizard`.
-- `patches/wubuwizard-nesting-gaps.patch` — unified patch fixing the `wubuwizard` C11 build, runtime default dimensions, batched F32 SSM projections, nested SSM per-head gating and L2 epsilon, Poincaré GQA Euclidean reference head dimensions and nonzero assertions, and Poincaré KV-cache incremental `current_T` indexing.
-- `lean/WuBuNestingGift.lean` — Lean 4 module (0 `sorry`, standard axioms only: `propext`, `Classical.choice`, `Quot.sound`) proving n-dimensional Euclidean ball inclusion (`nested_balls_nd`) and constructing concrete constant-dimension and descending-dimension golden-ratio `NestingChain` instances (`golden_nesting_chain`, `golden_nesting_chain_desc`).
-- `GAPS.md` — full gap-by-gap ledger with exact commands and verified gate outputs, including what remains open.
+- `README.md` — This overview.
+- `GAPS.md` — Full gap-by-gap report (closed vs. open), exact changes, and exact build/test/Lean gate outputs.
+- `c11/` — Fixed C11 headers, sources, and tests from `wubuwizard`.
+- `lean/` — Verified Lean 4 proofs (`WuBuNestingGift.lean`, fixed `PowerTower.lean`, updated `WubuProofs.lean`) with `0 sorry` and standard axioms only.
+- `patches/` — Clean unified diffs (`wubuwizard-nesting-gaps.patch` and `WuBuMath-nesting-gaps.patch`) ready to apply to the upstream repos.
 
-## Applying the C11 Patch
+## Quick Verification
 
+### C11 (`wubuwizard`)
 ```bash
-cd wubuwizard
-cp /path/to/wubu-nesting-gift/include/wubu_model_arch_registry.h include/
-patch -p1 < /path/to/wubu-nesting-gift/patches/wubuwizard-nesting-gaps.patch
-make test_poincare_gqa test_nested_ssm test_poincare_kv_cache test_nested_ssm_backward test_nested_moe_router_backward
-./test_poincare_gqa
+make -j4 test_nested_ssm test_poincare_gqa test_poincare_kv_cache test_nested_ssm_backward test_nested_moe_router_backward
 ./test_nested_ssm
+./test_poincare_gqa
 ./test_poincare_kv_cache
 ./test_nested_ssm_backward
 ./test_nested_moe_router_backward
+gcc -std=c11 -O2 -Wall -Wextra -I include -o test_nest tools/archived/probes/test_nest.c src/wubu_nest.c -lm && ./test_nest
 ```
 
-## Checking the Lean 4 Proofs
-
+### Lean 4 (`WuBuMath/lean`, Lean v4.29.1 / Mathlib v4.29.1)
 ```bash
-cd WuBuMath/lean
-lake env lean /path/to/wubu-nesting-gift/lean/WuBuNestingGift.lean
+lake build WubuProofs
+lake env lean WuBuNestingGift.lean
 ```

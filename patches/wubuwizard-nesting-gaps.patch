@@ -1,5 +1,5 @@
---- a/Makefile
-+++ b/Makefile
+--- /workspace/wubu-proof/wubuwizard/Makefile	2026-12-24 16:38:48.116791494 -0500
++++ wubuwizard/Makefile	2026-12-24 17:20:02.972791494 -0500
 @@ -627,38 +627,38 @@
               src/wubu_wall.c
  	$(CC) $(CFLAGS) -fopenmp -Iinclude -Isrc -Illama -o $@ $^ $(LDFLAGS) -lm -lpthread -ldl -lvulkan
@@ -57,8 +57,18 @@
  	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
  
  test_expert_residency: tools/tests/test_expert_residency.c src/moe/wubu_expert_residency.c
---- a/src/wubu_dims.c
-+++ b/src/wubu_dims.c
+--- /workspace/wubu-proof/wubuwizard/src/wubu_rotate.c	2026-12-24 16:38:48.496791494 -0500
++++ wubuwizard/src/wubu_rotate.c	2026-12-24 17:20:00.732791494 -0500
+@@ -4,6 +4,7 @@
+  */
+ #include "wubu_rotate.h"
+ #include <math.h>
++#include <stdlib.h>
+ #include <string.h>
+ 
+ int wubu_pow2_floor(int n) {
+--- /workspace/wubu-proof/wubuwizard/src/wubu_dims.c	2026-12-24 16:38:48.472791494 -0500
++++ wubuwizard/src/wubu_dims.c	2026-12-24 17:20:00.732791494 -0500
 @@ -8,6 +8,14 @@
  
  wubu_dims_t WUBU_DIMS = {0};
@@ -74,59 +84,8 @@
  void wubu_dims_set(const wubu_dims_t *d) {
      if (!d) return;
      WUBU_DIMS = *d;
---- a/src/wubu_nested_ssm.c
-+++ b/src/wubu_nested_ssm.c
-@@ -200,8 +200,8 @@
-         memcpy(v_conv + s * VALUE_DIM, cv + 2 * KEY_DIM, VALUE_DIM * sizeof(float));
-     }
- 
--    wubu_l2_norm(B, T, SSM_K_HEADS, SSM_D_STATE, q_conv, 1e-12f, q_norm);
--    wubu_l2_norm(B, T, SSM_K_HEADS, SSM_D_STATE, k_conv, 1e-12f, k_norm);
-+    wubu_l2_norm(B, T, SSM_K_HEADS, SSM_D_STATE, q_conv, g_ssm_l2_eps, q_norm);
-+    wubu_l2_norm(B, T, SSM_K_HEADS, SSM_D_STATE, k_conv, g_ssm_l2_eps, k_norm);
- 
-     // ========== Step 9: K INDEPENDENT POINCARÉ RECURRENCES ==========
- 
-@@ -215,8 +215,8 @@
- 
-             for (int vh = 0; vh < SSM_V_HEADS; vh++) {
-                 int kh = vh / repeat_factor;
--                float bg = beta_s[kh];
--                float gg = nested_safe_expf(gate_s[kh]);
-+                float bg = beta_s[vh]; /* per value head, as in wubu_poincare_ssm_forward */
-+                float gg = nested_safe_expf(gate_s[vh]);
- 
-                 const float *q_vh = q_norm + (s * SSM_K_HEADS + kh) * SSM_D_STATE;
-                 const float *k_vh = k_norm + (s * SSM_K_HEADS + kh) * SSM_D_STATE;
---- a/src/wubu_poincare_gqa_backward.c
-+++ b/src/wubu_poincare_gqa_backward.c
-@@ -790,7 +790,13 @@
-                     // Combined array: [cached(0..cache_ptr->current_T-1) | new(b*T..b*T+T-1)]
-                     // Query at effective position q_eff = cache_ptr->current_T + b*T + t_q
-                     // Attends to all tokens [0 .. q_eff] (causal)
--                    int q_eff = cache_ptr->current_T + b * T + t_q;
-+                    /* current_T was already advanced to cached_before + T when the new
-+                       tokens were appended, so subtract T to recover the count of
-+                       tokens that were cached before this call. Using current_T
-+                       directly double-counted the new tokens and read past the
-+                       combined [cached | new] buffer. */
-+                    int cached_before = cache_ptr->current_T - T;
-+                    int q_eff = cached_before + b * T + t_q;
-                     for (int t_k = 0; t_k <= q_eff; t_k++) {
-                         const float *k_ball = K_ball_for_attn +
-                             (t_k * GQA_KV_HEADS + h_kv) * GQA_HEAD_DIM;
---- a/src/wubu_rotate.c
-+++ b/src/wubu_rotate.c
-@@ -4,6 +4,7 @@
-  */
- #include "wubu_rotate.h"
- #include <math.h>
-+#include <stdlib.h>
- #include <string.h>
- 
- int wubu_pow2_floor(int n) {
---- a/src/wubu_ssm.c
-+++ b/src/wubu_ssm.c
+--- /workspace/wubu-proof/wubuwizard/src/wubu_ssm.c	2026-12-24 16:38:48.500791494 -0500
++++ wubuwizard/src/wubu_ssm.c	2026-12-24 17:25:09.996791494 -0500
 @@ -176,6 +176,35 @@
  
  // SSM L2 norm epsilon — read from GGUF config (should be 1e-6 for Qwen3.6)
@@ -218,8 +177,152 @@
      for (int s = 0; s < N; s++) {
          proj_matmul(delta_out + s * VALUE_DIM, VALUE_DIM, D_MODEL,
                      w->ssm_out_weight, w->ssm_out_weight_q, w->ssm_out_weight_type,
---- a/tools/tests/test_poincare_gqa.c
-+++ b/tools/tests/test_poincare_gqa.c
+--- /workspace/wubu-proof/wubuwizard/src/wubu_nested_ssm.c	2026-12-24 16:38:48.488791494 -0500
++++ wubuwizard/src/wubu_nested_ssm.c	2026-12-24 17:20:35.096791494 -0500
+@@ -200,8 +200,8 @@
+         memcpy(v_conv + s * VALUE_DIM, cv + 2 * KEY_DIM, VALUE_DIM * sizeof(float));
+     }
+ 
+-    wubu_l2_norm(B, T, SSM_K_HEADS, SSM_D_STATE, q_conv, 1e-12f, q_norm);
+-    wubu_l2_norm(B, T, SSM_K_HEADS, SSM_D_STATE, k_conv, 1e-12f, k_norm);
++    wubu_l2_norm(B, T, SSM_K_HEADS, SSM_D_STATE, q_conv, g_ssm_l2_eps, q_norm);
++    wubu_l2_norm(B, T, SSM_K_HEADS, SSM_D_STATE, k_conv, g_ssm_l2_eps, k_norm);
+ 
+     // ========== Step 9: K INDEPENDENT POINCARÉ RECURRENCES ==========
+ 
+@@ -215,8 +215,8 @@
+ 
+             for (int vh = 0; vh < SSM_V_HEADS; vh++) {
+                 int kh = vh / repeat_factor;
+-                float bg = beta_s[kh];
+-                float gg = nested_safe_expf(gate_s[kh]);
++                float bg = beta_s[vh]; /* per value head, as in wubu_poincare_ssm_forward */
++                float gg = nested_safe_expf(gate_s[vh]);
+ 
+                 const float *q_vh = q_norm + (s * SSM_K_HEADS + kh) * SSM_D_STATE;
+                 const float *k_vh = k_norm + (s * SSM_K_HEADS + kh) * SSM_D_STATE;
+--- /workspace/wubu-proof/wubuwizard/src/wubu_nested_ssm_backward.c	2026-12-24 16:38:48.488791494 -0500
++++ wubuwizard/src/wubu_nested_ssm_backward.c	2026-12-24 17:20:47.736791494 -0500
+@@ -366,8 +366,8 @@
+         memcpy(v_conv + s * VALUE_DIM, cv + 2 * KEY_DIM, VALUE_DIM * sizeof(float));
+     }
+ 
+-    wubu_l2_norm(B, T, SSM_K_HEADS, SSM_D_STATE, q_conv, 1e-12f, q_norm);
+-    wubu_l2_norm(B, T, SSM_K_HEADS, SSM_D_STATE, k_conv, 1e-12f, k_norm);
++    wubu_l2_norm(B, T, SSM_K_HEADS, SSM_D_STATE, q_conv, g_ssm_l2_eps, q_norm);
++    wubu_l2_norm(B, T, SSM_K_HEADS, SSM_D_STATE, k_conv, g_ssm_l2_eps, k_norm);
+ 
+     // ========== Step 9: K INDEPENDENT POINCARÉ RECURRENCES ==========
+     int repeat_factor = SSM_V_HEADS / SSM_K_HEADS;
+@@ -410,8 +410,8 @@
+ 
+             for (int vh = 0; vh < SSM_V_HEADS; vh++) {
+                 int kh = vh / repeat_factor;
+-                float bg = beta_s[kh];
+-                float gg = nested_backward_safe_expf(gate_s[kh]);
++                float bg = beta_s[vh];
++                float gg = nested_backward_safe_expf(gate_s[vh]);
+ 
+                 const float *q_vh = q_norm + (s * SSM_K_HEADS + kh) * SSM_D_STATE;
+                 const float *k_vh = k_norm + (s * SSM_K_HEADS + kh) * SSM_D_STATE;
+@@ -900,8 +900,8 @@
+ 
+         for (int vh = 0; vh < SSM_V_HEADS; vh++) {
+             int kh = vh / repeat_factor;
+-            float bg = beta_s[kh];
+-            float gg = nested_backward_safe_expf(gate_s[kh]);
++            float bg = beta_s[vh];
++            float gg = nested_backward_safe_expf(gate_s[vh]);
+ 
+             const float *q_vh = save->q_norm + (s * SSM_K_HEADS + kh) * SSM_D_STATE;
+             const float *k_vh = save->k_norm + (s * SSM_K_HEADS + kh) * SSM_D_STATE;
+@@ -1390,7 +1390,9 @@
+     if (d_beta_flat_out && d_gate_flat_out) {
+         for (int s = 0; s < N; s++) {
+             for (int vh = 0; vh < SSM_V_HEADS; vh++) {
+-                int kh = vh / repeat_factor;
++                /* beta/gate are indexed per value head (DT_RANK == SSM_V_HEADS),
++                 * matching the forward pass. */
++                int kh = vh;
+                 float bg = save->beta_flat[s * DT_RANK + kh];
+                 float d_bg = d_beta_head[s * SSM_V_HEADS + vh];
+                 float db_sigmoid = bg * (1.0f - bg);
+--- /workspace/wubu-proof/wubuwizard/src/wubu_poincare_gqa_backward.c	2026-12-24 16:38:48.492791494 -0500
++++ wubuwizard/src/wubu_poincare_gqa_backward.c	2026-12-24 17:20:00.732791494 -0500
+@@ -790,7 +790,13 @@
+                     // Combined array: [cached(0..cache_ptr->current_T-1) | new(b*T..b*T+T-1)]
+                     // Query at effective position q_eff = cache_ptr->current_T + b*T + t_q
+                     // Attends to all tokens [0 .. q_eff] (causal)
+-                    int q_eff = cache_ptr->current_T + b * T + t_q;
++                    /* current_T was already advanced to cached_before + T when the new
++                       tokens were appended, so subtract T to recover the count of
++                       tokens that were cached before this call. Using current_T
++                       directly double-counted the new tokens and read past the
++                       combined [cached | new] buffer. */
++                    int cached_before = cache_ptr->current_T - T;
++                    int q_eff = cached_before + b * T + t_q;
+                     for (int t_k = 0; t_k <= q_eff; t_k++) {
+                         const float *k_ball = K_ball_for_attn +
+                             (t_k * GQA_KV_HEADS + h_kv) * GQA_HEAD_DIM;
+--- /workspace/wubu-proof/wubuwizard/src/wubu_nest.c	2026-12-24 16:38:48.488791494 -0500
++++ wubuwizard/src/wubu_nest.c	2026-12-24 17:20:58.512791494 -0500
+@@ -4,6 +4,7 @@
+ #include "wubu_nest.h"
+ #include <math.h>
+ #include <string.h>
++#include <stdlib.h>
+ 
+ wubu_quat_t wubu_quat_mul(wubu_quat_t a, wubu_quat_t b)
+ {
+@@ -55,7 +56,10 @@
+                           int n_dst, float *v_dst)
+ {
+     /* rotate the source (if n_src >= 4; else pad) */
+-    float vr[8], v4[4] = { 0, 0, 0, 0 };
++    /* vr used to be a fixed float[8], which overflowed for n_src > 8. */
++    float *vr = (float *)malloc((size_t)(n_src > 0 ? n_src : 1) * sizeof(float));
++    if (!vr) return;
++    float v4[4] = { 0, 0, 0, 0 };
+     for (int i = 0; i < n_src && i < 4; i++) v4[i] = v_src[i];
+     wubu_quat_rotate_vec(rot, v4, v4);
+     for (int i = 0; i < n_src && i < 4; i++) vr[i] = v4[i];
+@@ -67,6 +71,7 @@
+         for (int i = 0; i < n_src; i++) acc += row[i] * vr[i];
+         v_dst[o] = tanhf(acc);
+     }
++    free(vr);
+ }
+ 
+ void wubu_nest_relative(const float *v, const float *v_boundary,
+@@ -81,7 +86,9 @@
+ {
+     /* the descriptor rotates with the data, maps, then σ_i is appended
+      * as the last context dimension (the spread context pass) */
+-    float v4[4] = { 0, 0, 0, 0 }, vr[8];
++    float v4[4] = { 0, 0, 0, 0 };
++    float *vr = (float *)malloc((size_t)(n > 0 ? n : 1) * sizeof(float));
++    if (!vr) return;
+     for (int i = 0; i < n && i < 4; i++) v4[i] = ld_src[i];
+     wubu_quat_rotate_vec(rot, v4, v4);
+     for (int i = 0; i < n && i < 4; i++) vr[i] = v4[i];
+@@ -93,4 +100,5 @@
+         ld_dst[o] = tanhf(acc);
+     }
+     if (n_dst > 0) ld_dst[n_dst - 1] = sigma;
++    free(vr);
+ }
+--- /workspace/wubu-proof/wubuwizard/tools/tests/test_nested_ssm.c	2026-12-24 16:38:48.640791494 -0500
++++ wubuwizard/tools/tests/test_nested_ssm.c	2026-12-24 17:25:08.268791494 -0500
+@@ -108,6 +108,7 @@
+     float *x = NULL;
+     int B, T;
+     ssm_layer_weights w;
++    memset(&w, 0, sizeof(w));
+     float *expected = NULL;
+ 
+     printf("=== Nested SSM Forward Test ===\n\n");
+--- /workspace/wubu-proof/wubuwizard/tools/tests/test_poincare_gqa.c	2026-12-24 16:38:48.644791494 -0500
++++ wubuwizard/tools/tests/test_poincare_gqa.c	2026-12-24 17:21:21.324791494 -0500
 @@ -122,7 +122,7 @@
      printf("\nRunning Euclidean GQA...\n");
      memset(output_euclidean, 0, N * D_MODEL * sizeof(float));
@@ -260,3 +363,32 @@
      if (passed) {
          printf("\n=== ALL TESTS PASSED ===\n");
          return 0;
+--- /dev/null	2026-12-24 13:59:12.253642762 -0500
++++ wubuwizard/include/wubu_model_arch_registry.h	2026-12-24 17:18:12.964791494 -0500
+@@ -0,0 +1,26 @@
++/* Local reconstruction of the missing wubuwizard header.
++ * The repo includes this file but does not ship it.
++ * Field names and types are inferred from the registry table initializers
++ * and from tools/model_arch_probe.c.
++ */
++#ifndef WUBU_MODEL_ARCH_REGISTRY_H
++#define WUBU_MODEL_ARCH_REGISTRY_H
++
++#include <stdbool.h>
++#include "wubu_model_arch.h"
++
++typedef struct {
++    const char *gguf_arch;
++    wubu_arch_id_t id;
++    wubu_family_t family;
++    wubu_tensor_layout_t layout;
++    bool supported;
++    bool flag_b;
++    bool flag_c;
++} wubu_arch_entry_t;
++
++const wubu_arch_entry_t *wubu_arch_registry(void);
++int wubu_arch_registry_count(void);
++const wubu_arch_entry_t *wubu_arch_lookup(const char *name);
++
++#endif
