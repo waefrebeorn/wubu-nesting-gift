@@ -1,0 +1,262 @@
+--- a/Makefile
++++ b/Makefile
+@@ -627,38 +627,38 @@
+              src/wubu_wall.c
+ 	$(CC) $(CFLAGS) -fopenmp -Iinclude -Isrc -Illama -o $@ $^ $(LDFLAGS) -lm -lpthread -ldl -lvulkan
+ 
+-test_nested_ssm: tools/tests/test_nested_ssm.c $(CORE_OBJ)
++test_nested_ssm: tools/tests/test_nested_ssm.c $(CORE_OBJ) src/wubu_dry.o
+ 	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+ 
+-test_nested_ssm_backward: tools/tests/test_nested_ssm_backward.c $(CORE_OBJ)
++test_nested_ssm_backward: tools/tests/test_nested_ssm_backward.c $(CORE_OBJ) src/wubu_dry.o
+ 	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+ 
+ 
+-test_poincare_gqa: tools/tests/test_poincare_gqa.c $(CORE_OBJ)
++test_poincare_gqa: tools/tests/test_poincare_gqa.c $(CORE_OBJ) src/wubu_dry.o
+ 	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+ 
+-test_poincare_kv_cache: tools/tests/test_poincare_kv_cache.c $(CORE_OBJ)
++test_poincare_kv_cache: tools/tests/test_poincare_kv_cache.c $(CORE_OBJ) src/wubu_dry.o
+ 	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+ 
+ test_pga_backward: tools/tests/test_pga_backward.c $(CORE_OBJ)
+ 	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+ 
+-test_mobius_linear: tools/tests/test_mobius_linear.c $(CORE_OBJ)
++test_mobius_linear: tools/tests/test_mobius_linear.c $(CORE_OBJ) src/wubu_dry.o
+ 	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+ 
+-test_hyperbolic_output_proj: tools/tests/test_hyperbolic_output_proj.c $(CORE_OBJ)
++test_hyperbolic_output_proj: tools/tests/test_hyperbolic_output_proj.c $(CORE_OBJ) src/wubu_dry.o
+ 	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+ 
+ test_gpu_layers: tools/tests/test_gpu_layers.c $(CORE_OBJ) $(CUDA_OBJ) src/bench.o
+ 	$(CC) $(CFLAGS) $(CUDA_INC) -o $@ $^ $(LDFLAGS) $(CUDA_LIBS) -L/usr/local/cuda-13.3/targets/x86_64-linux/lib -lstdc++
+ 
+-test_gyrate: tools/tests/test_gyrate.c src/wubu_mobius.o src/wubu_mobius_gyrate.o
++test_gyrate: tools/tests/test_gyrate.c src/wubu_mobius.o src/wubu_mobius_gyrate.o src/wubu_dry.o
+ 	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+ 
+-test_poincare_router_backward: tools/tests/test_poincare_router_backward.c $(CORE_OBJ) src/moe/wubu_moe_hyperbolic_backward.o
++test_poincare_router_backward: tools/tests/test_poincare_router_backward.c $(CORE_OBJ) src/moe/wubu_moe_hyperbolic_backward.o src/wubu_dry.o
+ 	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+ 
+-test_nested_moe_router_backward: tools/tests/test_nested_moe_router_backward.c $(CORE_OBJ) src/moe/wubu_moe_hyperbolic_backward.o
++test_nested_moe_router_backward: tools/tests/test_nested_moe_router_backward.c $(CORE_OBJ) src/moe/wubu_moe_hyperbolic_backward.o src/wubu_dry.o
+ 	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+ 
+ test_tokenizer: tools/tests/test_tokenizer.c src/wubu_tokenizer.o src/quant/gguf_reader.o
+@@ -710,7 +710,7 @@
+ test_moe: tools/tests/test_moe.c $(CORE_OBJ)
+ 	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+ 
+-test_moe_hyperbolic: tools/tests/test_moe_hyperbolic.c $(CORE_OBJ)
++test_moe_hyperbolic: tools/tests/test_moe_hyperbolic.c $(CORE_OBJ) src/wubu_dry.o
+ 	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+ 
+ test_expert_residency: tools/tests/test_expert_residency.c src/moe/wubu_expert_residency.c
+--- a/src/wubu_dims.c
++++ b/src/wubu_dims.c
+@@ -8,6 +8,14 @@
+ 
+ wubu_dims_t WUBU_DIMS = {0};
+ 
++/* Runtime dims used to stay zero until a model was loaded or the host called
++ * wubu_dims_default(). Unit tests that never load a model then ran with
++ * D_MODEL = 0 and could pass vacuously. Boot with the documented defaults;
++ * a model load still overwrites them through wubu_dims_set(). */
++__attribute__((constructor)) static void wubu_dims_boot_defaults(void) {
++    if (WUBU_DIMS.d_model == 0) wubu_dims_default();
++}
++
+ void wubu_dims_set(const wubu_dims_t *d) {
+     if (!d) return;
+     WUBU_DIMS = *d;
+--- a/src/wubu_nested_ssm.c
++++ b/src/wubu_nested_ssm.c
+@@ -200,8 +200,8 @@
+         memcpy(v_conv + s * VALUE_DIM, cv + 2 * KEY_DIM, VALUE_DIM * sizeof(float));
+     }
+ 
+-    wubu_l2_norm(B, T, SSM_K_HEADS, SSM_D_STATE, q_conv, 1e-12f, q_norm);
+-    wubu_l2_norm(B, T, SSM_K_HEADS, SSM_D_STATE, k_conv, 1e-12f, k_norm);
++    wubu_l2_norm(B, T, SSM_K_HEADS, SSM_D_STATE, q_conv, g_ssm_l2_eps, q_norm);
++    wubu_l2_norm(B, T, SSM_K_HEADS, SSM_D_STATE, k_conv, g_ssm_l2_eps, k_norm);
+ 
+     // ========== Step 9: K INDEPENDENT POINCARÉ RECURRENCES ==========
+ 
+@@ -215,8 +215,8 @@
+ 
+             for (int vh = 0; vh < SSM_V_HEADS; vh++) {
+                 int kh = vh / repeat_factor;
+-                float bg = beta_s[kh];
+-                float gg = nested_safe_expf(gate_s[kh]);
++                float bg = beta_s[vh]; /* per value head, as in wubu_poincare_ssm_forward */
++                float gg = nested_safe_expf(gate_s[vh]);
+ 
+                 const float *q_vh = q_norm + (s * SSM_K_HEADS + kh) * SSM_D_STATE;
+                 const float *k_vh = k_norm + (s * SSM_K_HEADS + kh) * SSM_D_STATE;
+--- a/src/wubu_poincare_gqa_backward.c
++++ b/src/wubu_poincare_gqa_backward.c
+@@ -790,7 +790,13 @@
+                     // Combined array: [cached(0..cache_ptr->current_T-1) | new(b*T..b*T+T-1)]
+                     // Query at effective position q_eff = cache_ptr->current_T + b*T + t_q
+                     // Attends to all tokens [0 .. q_eff] (causal)
+-                    int q_eff = cache_ptr->current_T + b * T + t_q;
++                    /* current_T was already advanced to cached_before + T when the new
++                       tokens were appended, so subtract T to recover the count of
++                       tokens that were cached before this call. Using current_T
++                       directly double-counted the new tokens and read past the
++                       combined [cached | new] buffer. */
++                    int cached_before = cache_ptr->current_T - T;
++                    int q_eff = cached_before + b * T + t_q;
+                     for (int t_k = 0; t_k <= q_eff; t_k++) {
+                         const float *k_ball = K_ball_for_attn +
+                             (t_k * GQA_KV_HEADS + h_kv) * GQA_HEAD_DIM;
+--- a/src/wubu_rotate.c
++++ b/src/wubu_rotate.c
+@@ -4,6 +4,7 @@
+  */
+ #include "wubu_rotate.h"
+ #include <math.h>
++#include <stdlib.h>
+ #include <string.h>
+ 
+ int wubu_pow2_floor(int n) {
+--- a/src/wubu_ssm.c
++++ b/src/wubu_ssm.c
+@@ -176,6 +176,35 @@
+ 
+ // SSM L2 norm epsilon — read from GGUF config (should be 1e-6 for Qwen3.6)
+ 
++
++/* Float-weight projection for callers that supply F32 weights and no
++ * quantized blob (the nested-SSM / Poincare-SSM test vectors), or that set
++ * f32_mode. Layout is the test/NumPy layout [n_rows, n_cols]:
++ *   out[s, j] = sum_i x[s, i] * W[i * n_cols + j]
++ * which is what wubu_nested_ssm_forward uses for the same pointers. */
++static int ssm_use_f32(const ssm_layer_weights *w, const float *W_f32,
++                       const uint8_t *W_q, int weight_type) {
++    if (!W_f32) return 0;
++    if (w->f32_mode) return 1;
++    if (!W_q) return 1;
++    if (weight_type == GGML_TYPE_F32) return 1;
++    return 0;
++}
++static void ssm_f32_proj(const float *x, int N, int n_rows, int n_cols,
++                         const float *W, float *out) {
++    #pragma omp parallel for if(N * n_cols > 64)
++    for (int s = 0; s < N; s++) {
++        const float *x_s = x + (int64_t)s * n_rows;
++        float *o_s = out + (int64_t)s * n_cols;
++        for (int j = 0; j < n_cols; j++) {
++            double sum = 0.0;
++            for (int i = 0; i < n_rows; i++)
++                sum += (double)x_s[i] * (double)W[(int64_t)i * n_cols + j];
++            o_s[j] = (float)sum;
++        }
++    }
++}
++
+ // Centralized quantized matmul dispatch for SSM/GQA projections.
+ // If quantized weight (W_q) is available and type is not F32, uses quantized_matmul.
+ // Otherwise falls back to the provided F32 weight with a column loop.
+@@ -331,6 +360,10 @@
+         memcpy(qkv_all, gpu_qkv, (size_t)N * C * sizeof(float));
+         memcpy(z_all, gpu_z, (size_t)N * VALUE_DIM * sizeof(float));
+         if (dd) printf("  [SSM] Using GPU projections\n");
++    } else if (ssm_use_f32(w, w->attn_qkv_weight, w->attn_qkv_weight_q, w->attn_qkv_weight_type) &&
++               ssm_use_f32(w, w->attn_gate_weight, w->attn_gate_weight_q, w->attn_gate_weight_type)) {
++        ssm_f32_proj(x, N, D_MODEL, C, w->attn_qkv_weight, qkv_all);
++        ssm_f32_proj(x, N, D_MODEL, VALUE_DIM, w->attn_gate_weight, z_all);
+     } else if (N > 1) {
+             // Batched prefill: quantize all tokens, weight read once from RAM
+             quantized_matmul_batched(x,
+@@ -368,8 +401,8 @@
+         for (int j = 0; j < DT_RANK; j++) {
+             float sum_b = 0.0f, sum_a = 0.0f;
+             for (int i = 0; i < D_MODEL; i++) {
+-                sum_b += x_s[i] * w->ssm_beta_weight[i + j * D_MODEL];
+-                sum_a += x_s[i] * w->ssm_alpha_weight[i + j * D_MODEL];
++                sum_b += x_s[i] * w->ssm_beta_weight[i * DT_RANK + j];
++                sum_a += x_s[i] * w->ssm_alpha_weight[i * DT_RANK + j];
+             }
+             beta_s[j] = sum_b;
+             alpha_s[j] = sum_a;
+@@ -979,6 +1012,11 @@
+     block_q8_K *ssm_q8 = (block_q8_K *)ssm_q8_buf;
+     if (!ssm_q8_buf) { fprintf(stderr, "SSM forward: q8 alloc failed\n"); goto cleanup_p; }
+     
++    if (ssm_use_f32(w, w->attn_qkv_weight, w->attn_qkv_weight_q, w->attn_qkv_weight_type) &&
++        ssm_use_f32(w, w->attn_gate_weight, w->attn_gate_weight_q, w->attn_gate_weight_type)) {
++        ssm_f32_proj(x, N, D_MODEL, C, w->attn_qkv_weight, qkv_all);
++        ssm_f32_proj(x, N, D_MODEL, VALUE_DIM, w->attn_gate_weight, z_all);
++    } else
+     for (int s = 0; s < N; s++) {
+         const float *x_s = x + s * D_MODEL;
+         // Quantize once
+@@ -1002,8 +1040,8 @@
+         for (int j = 0; j < DT_RANK; j++) {
+             float sum_b = 0.0f, sum_a = 0.0f;
+             for (int i = 0; i < D_MODEL; i++) {
+-                sum_b += x_s[i] * w->ssm_beta_weight[i + j * D_MODEL];
+-                sum_a += x_s[i] * w->ssm_alpha_weight[i + j * D_MODEL];
++                sum_b += x_s[i] * w->ssm_beta_weight[i * DT_RANK + j];
++                sum_a += x_s[i] * w->ssm_alpha_weight[i * DT_RANK + j];
+             }
+             beta_s[j] = sum_b;
+             alpha_s[j] = sum_a;
+@@ -1194,6 +1232,9 @@
+         }
+     }
+     
++    if (ssm_use_f32(w, w->ssm_out_weight, w->ssm_out_weight_q, w->ssm_out_weight_type)) {
++        ssm_f32_proj(delta_out, N, VALUE_DIM, D_MODEL, w->ssm_out_weight, output);
++    } else
+     for (int s = 0; s < N; s++) {
+         proj_matmul(delta_out + s * VALUE_DIM, VALUE_DIM, D_MODEL,
+                     w->ssm_out_weight, w->ssm_out_weight_q, w->ssm_out_weight_type,
+--- a/tools/tests/test_poincare_gqa.c
++++ b/tools/tests/test_poincare_gqa.c
+@@ -122,7 +122,7 @@
+     printf("\nRunning Euclidean GQA...\n");
+     memset(output_euclidean, 0, N * D_MODEL * sizeof(float));
+     wubu_gqa_forward(x, B, T, &w, D_MODEL, output_euclidean,
+-                      NULL, NULL, 0, NULL, NULL, w.head_dim, w.q_heads, w.kv_heads);
++                      NULL, NULL, 0, NULL, NULL, GQA_HEAD_DIM, GQA_Q_HEADS, GQA_KV_HEADS);
+ 
+     // Check Euclidean output for NaN (informational only)
+     int euclidean_nan = 0;
+@@ -221,6 +221,20 @@
+         printf("FAIL — extreme values detected\n");
+     }
+ 
++    /* A zero output used to pass: NaN/finite/range checks are all true of zeros,
++     * and with D_MODEL == 0 the loops never ran. Require real dimensions and a
++     * nonzero Euclidean reference and Poincare output. */
++    int dims_ok = (D_MODEL > 0 && q_dim > 0 && kv_dim > 0);
++    int euc_nonzero = 0, poi_nonzero = 0;
++    for (int i = 0; i < N * D_MODEL; i++) {
++        if (output_euclidean[i] != 0.0f) euc_nonzero = 1;
++        if (output_poincare[i] != 0.0f) poi_nonzero = 1;
++    }
++    printf("Test 5 (Dims):     %s — D_MODEL=%d q_dim=%d kv_dim=%d\n",
++           dims_ok ? "PASS" : "FAIL", D_MODEL, q_dim, kv_dim);
++    printf("Test 6 (Nonzero):  %s — Euclidean nonzero=%d, Poincare nonzero=%d\n",
++           (euc_nonzero && poi_nonzero) ? "PASS" : "FAIL", euc_nonzero, poi_nonzero);
++
+     // ========== Cleanup ==========
+     free(w.attn_q_weight);
+     free(w.attn_k_weight);
+@@ -232,7 +246,8 @@
+     free(output_euclidean);
+     free(output_poincare);
+ 
+-    int passed = (poincare_nan == 0) && (poincare_inf == 0) && same_size && in_range;
++    int passed = (poincare_nan == 0) && (poincare_inf == 0) && same_size && in_range
++                 && dims_ok && euc_nonzero && poi_nonzero;
+     if (passed) {
+         printf("\n=== ALL TESTS PASSED ===\n");
+         return 0;
